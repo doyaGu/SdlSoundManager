@@ -1620,7 +1620,7 @@ void SdlSoundManager::UpdateListenerSettings(CK_SOUNDMANAGER_CAPS settingsoption
         if (settingsoptions & CK_LISTENERSETTINGS_GAIN) {
             m_ListenerSettings.m_GlobalGain = settings.m_GlobalGain;
             if (m_Device) {
-                SDL_SetAudioDeviceGain(m_Device, settings.m_GlobalGain);
+                SDL_SetAudioDeviceGain(m_Device, m_Audible ? settings.m_GlobalGain : 0.f);
             }
         }
         if (settingsoptions & CK_LISTENERSETTINGS_PRIORITY) {
@@ -1781,7 +1781,7 @@ CKERROR SdlSoundManager::OnCKInit()
         return CKERR_INVALIDOPERATION;
     }
 
-    SDL_SetAudioDeviceGain(m_Device, m_ListenerSettings.m_GlobalGain);
+    SDL_SetAudioDeviceGain(m_Device, m_Audible ? m_ListenerSettings.m_GlobalGain : 0.f);
     
     RegisterAttribute();
 
@@ -2009,6 +2009,10 @@ CKERROR SdlSoundManager::OnCKReset()
 
 CKERROR SdlSoundManager::OnCKPause()
 {
+    if (m_HostManaged) {
+        if (m_Device) SDL_PauseAudioDevice(m_Device);
+        return CK_OK;
+    }
     CK_ID *it;
     CKWaveSound *ws;
     
@@ -2028,6 +2032,10 @@ CKERROR SdlSoundManager::OnCKPause()
 
 CKERROR SdlSoundManager::OnCKPlay()
 {
+    if (m_HostManaged) {
+        if (m_Device) SDL_ResumeAudioDevice(m_Device);
+        return CK_OK;
+    }
     CK_ID *it;
     CKWaveSound *ws;
     

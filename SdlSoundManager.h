@@ -86,6 +86,18 @@ public:
     // Status
     virtual CKBOOL IsInitialized();
 
+    // Optional host policy, used on the CK thread. Keep the listener's gain
+    // independent of focus and leave individual sounds under script control.
+    bool WantsOutput() const {
+        return m_Device && (m_SoundsPlaying.Size() || m_Minions.Size());
+    }
+
+    void SetHostAudible(bool audible) {
+        m_HostManaged = true;
+        m_Audible = audible;
+        if (m_Device) SDL_SetAudioDeviceGain(m_Device, audible ? m_ListenerSettings.m_GlobalGain : 0.f);
+    }
+
     // Manager Function Mask
     virtual CKDWORD GetValidFunctionsMask()
     {
@@ -135,6 +147,8 @@ public:
 private:
     // SDL audio device (logical playback device)
     SDL_AudioDeviceID m_Device;
+    bool m_HostManaged = false;
+    bool m_Audible = true;
     
     // Internal state
     CKBOOL m_bInitialized;
