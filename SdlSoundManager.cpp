@@ -2096,16 +2096,12 @@ CKERROR SdlSoundManager::PreLaunchScene(CKScene *OldScene, CKScene *NewScene)
 
 CKERROR SdlSoundManager::SequenceToBeDeleted(CK_ID *objids, int count)
 {
-    CKERROR result;
     CK_ID *it;
     CKWaveSound *ws;
     SoundMinion **itm;
     CKObject *entity;
     
     if (!objids || count <= 0) return CKERR_INVALIDPARAMETER;
-
-    // Call base class implementation
-    result = CKSoundManager::SequenceDeleted(objids, count);
 
     // Stop and remove sounds that are being deleted
     for (it = m_SoundsPlaying.Begin(); it != m_SoundsPlaying.End();) {
@@ -2137,5 +2133,5 @@ CKERROR SdlSoundManager::SequenceToBeDeleted(CK_ID *objids, int count)
         }
     }
 
-    return result;
+    return CK_OK;
 }
