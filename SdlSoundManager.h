@@ -95,7 +95,11 @@ public:
     void SetHostAudible(bool audible) {
         m_HostManaged = true;
         m_Audible = audible;
-        if (m_Device) SDL_SetAudioDeviceGain(m_Device, audible ? m_ListenerSettings.m_GlobalGain : 0.f);
+        if (!m_Device) return;
+        SDL_SetAudioDeviceGain(m_Device, audible ? m_ListenerSettings.m_GlobalGain : 0.f);
+        // Once focus has been decided, even a denied stream must advance silently.
+        if (m_Context->IsPlaying()) SDL_ResumeAudioDevice(m_Device);
+        else SDL_PauseAudioDevice(m_Device);
     }
 
     // Manager Function Mask

@@ -2033,7 +2033,9 @@ CKERROR SdlSoundManager::OnCKPause()
 CKERROR SdlSoundManager::OnCKPlay()
 {
     if (m_HostManaged) {
-        if (m_Device) SDL_ResumeAudioDevice(m_Device);
+        // Hold the first samples until the host has an audio focus decision.
+        if (m_Device && m_Audible) SDL_ResumeAudioDevice(m_Device);
+        else if (m_Device) SDL_PauseAudioDevice(m_Device);
         return CK_OK;
     }
     CK_ID *it;
