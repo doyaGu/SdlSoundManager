@@ -728,7 +728,9 @@ void SdlSoundSource::ApplySettings()
     SDL_SetAudioStreamFrequencyRatio(m_Stream, pitch);
 
     // Base gain; 3D attenuation (if any) is applied in Apply3DSettings.
-    SDL_SetAudioStreamGain(m_Stream, m_Settings.m_Gain);
+    // Scripts may ask for more than full volume. DirectSound could only
+    // attenuate, whereas SDL would amplify.
+    SDL_SetAudioStreamGain(m_Stream, ClampFloat(m_Settings.m_Gain, 0.0f, 1.0f));
 
     if (m_Type == CK_WAVESOUND_BACKGROUND &&
         (m_Format.nChannels == 1 || m_Format.nChannels == 2)) {
@@ -937,7 +939,7 @@ void SdlSoundSource::Apply3DSettings(const CKListenerSettings &listener)
     SDL_SetAudioStreamFrequencyRatio(m_Stream, pitch);
 
     // Apply attenuation via per-stream gain (global gain handled at device)
-    SDL_SetAudioStreamGain(m_Stream, m_Settings.m_Gain * attenuation * coneGain);
+    SDL_SetAudioStreamGain(m_Stream, ClampFloat(m_Settings.m_Gain, 0.0f, 1.0f) * attenuation * coneGain);
 }
 
 //-----------------------------------------------------------------------------
