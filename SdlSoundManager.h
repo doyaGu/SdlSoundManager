@@ -237,6 +237,9 @@ struct SdlSoundSource
     void QueueAudioData(const void *data, CKDWORD bytes);
     void RefreshQueuedAudio();
     int GetPendingSourceBytes() const;
+    CKDWORD GetSourcePosition() const;
+    void QueueFromPosition(CKDWORD position);
+    void QueueLoopAudio();
     void ForgetQueuedMixMatrix();
     void RememberQueuedMixMatrix();
     CKBOOL QueuedMixMatrixChanged() const;
