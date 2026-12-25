@@ -88,7 +88,7 @@ static int GetStreamBlockAlign(const CKWaveFormat &format)
     return sampleBytes * channels;
 }
 
-static int StreamBytesToSourceBytes(int streamBytes, const CKWaveFormat &format, float frameScale)
+static int StreamBytesToSourceBytes(int streamBytes, const CKWaveFormat &format)
 {
     int streamBlockAlign = GetStreamBlockAlign(format);
     double sourceBytes;
@@ -97,7 +97,7 @@ static int StreamBytesToSourceBytes(int streamBytes, const CKWaveFormat &format,
     if (streamBlockAlign <= 0 || format.nBlockAlign == 0) return streamBytes;
 
     sourceBytes = ((double)streamBytes / (double)streamBlockAlign) *
-                  (double)format.nBlockAlign * (double)frameScale;
+                  (double)format.nBlockAlign;
     if (sourceBytes <= 0.0) return 0;
     if (sourceBytes > 2147483647.0) return 2147483647;
     return (int)ceil(sourceBytes);
@@ -592,34 +592,91 @@ void SdlSoundSource::QueueAudioData(const void *data, CKDWORD bytes)
 int SdlSoundSource::GetPendingSourceBytes() const
 {
     int queuedBytes;
-    int availableBytes;
-    int queuedSourceBytes;
-    int availableSourceBytes;
-    float ratio;
-    Sint64 pendingBytes;
 
     if (!m_Stream) return 0;
 
+    // SDL_GetAudioStreamAvailable() describes the same audio after conversion,
+    // so it must not be added to the queued input.
     queuedBytes = SDL_GetAudioStreamQueued(m_Stream);
-    availableBytes = SDL_GetAudioStreamAvailable(m_Stream);
-    if (queuedBytes < 0 || availableBytes < 0) return -1;
+    if (queuedBytes < 0) return -1;
 
-    queuedSourceBytes = StreamBytesToSourceBytes(queuedBytes, m_Format, 1.0f);
+    return StreamBytesToSourceBytes(queuedBytes, m_Format);
+}
 
+CKDWORD SdlSoundSource::GetSourcePosition() const
+{
+    Uint64 queued;
+    Uint64 consumed;
+    int queuedBytes;
+
+    if (m_BufferSize == 0) return 0;
+
+    queuedBytes = GetPendingSourceBytes();
+    if (queuedBytes < 0) return m_PlayPos;
+
+    queued = (Uint64)queuedBytes;
+    consumed = (m_TotalBytesPushed > queued) ? (m_TotalBytesPushed - queued) : 0;
+    return (CKDWORD)((m_PlayPos + consumed) % m_BufferSize);
+}
+
+void SdlSoundSource::QueueFromPosition(CKDWORD position)
+{
+    CKDWORD tailBytes;
+
+    if (!m_Stream || !m_Buffer || m_BufferSize == 0) return;
+
+    // Keep the audio thread from draining the stream between clear and refill.
+    SDL_LockAudioStream(m_Stream);
+
+    SDL_ClearAudioStream(m_Stream);
+    ForgetQueuedMixMatrix();
+    m_TotalBytesPushed = 0;
+    m_PlayPos = min(position, m_BufferSize);
+
+    tailBytes = m_BufferSize - m_PlayPos;
+    if (tailBytes > 0) {
+        QueueAudioData(m_Buffer + m_PlayPos, tailBytes);
+        m_TotalBytesPushed += tailBytes;
+    }
+
+    if (m_IsLooping) {
+        QueueLoopAudio();
+    } else {
+        SDL_FlushAudioStream(m_Stream);
+    }
+
+    SDL_UnlockAudioStream(m_Stream);
+}
+
+void SdlSoundSource::QueueLoopAudio()
+{
+    Uint64 wantedBytes;
+    Uint64 queuedBytes;
+    float ratio;
+    int pendingBytes;
+
+    if (!m_Stream || !m_Buffer || m_BufferSize == 0) return;
+
+    pendingBytes = GetPendingSourceBytes();
+    if (pendingBytes < 0) return;
+
+    // Keep about a second queued so that the loop point never runs dry between
+    // frames. The stream is not flushed: that would end the resampler's input
+    // and make the seam audible.
     ratio = SDL_GetAudioStreamFrequencyRatio(m_Stream);
-    if (ratio <= 0.0f) ratio = 1.0f;
-    availableSourceBytes = StreamBytesToSourceBytes(availableBytes, m_Format, ratio);
+    if (ratio < 1.0f) ratio = 1.0f;
+    wantedBytes = (Uint64)((double)m_Format.nSamplesPerSec * m_Format.nBlockAlign * ratio);
 
-    pendingBytes = (Sint64)queuedSourceBytes + (Sint64)availableSourceBytes;
-    if (pendingBytes > 2147483647) return 2147483647;
-    return (int)pendingBytes;
+    queuedBytes = (Uint64)pendingBytes;
+    while (queuedBytes < wantedBytes) {
+        QueueAudioData(m_Buffer, m_BufferSize);
+        m_TotalBytesPushed += m_BufferSize;
+        queuedBytes += m_BufferSize;
+    }
 }
 
 void SdlSoundSource::RefreshQueuedAudio()
 {
-    Uint64 queued;
-    Uint64 consumed;
-    CKDWORD playPos;
     CKDWORD startPos;
     CKDWORD tailBytes;
     CKDWORD queuedSourceBytes;
@@ -627,13 +684,20 @@ void SdlSoundSource::RefreshQueuedAudio()
 
     if (!m_IsPlaying || !m_Stream || !m_Buffer || m_BufferSize == 0) return;
 
+    SDL_LockAudioStream(m_Stream);
+
+    if (!m_IsStreamed) {
+        // Nothing left to remix once a one-shot sound has been consumed.
+        if (m_IsLooping || GetPendingSourceBytes() > 0) {
+            QueueFromPosition(GetSourcePosition());
+        }
+        SDL_UnlockAudioStream(m_Stream);
+        return;
+    }
+
     queuedBytes = GetPendingSourceBytes();
-    if (queuedBytes < 0) return;
-    queuedSourceBytes = (CKDWORD)queuedBytes;
-
-    if (m_IsStreamed) {
-        if (queuedSourceBytes == 0 || queuedSourceBytes > m_BufferSize) return;
-
+    queuedSourceBytes = (queuedBytes > 0) ? (CKDWORD)queuedBytes : 0;
+    if (queuedSourceBytes > 0 && queuedSourceBytes <= m_BufferSize) {
         startPos = (m_WritePos + m_BufferSize - queuedSourceBytes) % m_BufferSize;
         SDL_ClearAudioStream(m_Stream);
         ForgetQueuedMixMatrix();
@@ -646,28 +710,9 @@ void SdlSoundSource::RefreshQueuedAudio()
             QueueAudioData(m_Buffer, queuedSourceBytes - tailBytes);
         }
         SDL_FlushAudioStream(m_Stream);
-        return;
     }
 
-    queued = (Uint64)queuedBytes;
-    consumed = (m_TotalBytesPushed > queued) ? (m_TotalBytesPushed - queued) : 0;
-    playPos = (CKDWORD)((m_PlayPos + consumed) % m_BufferSize);
-
-    SDL_ClearAudioStream(m_Stream);
-    ForgetQueuedMixMatrix();
-    m_TotalBytesPushed = 0;
-    m_PlayPos = playPos;
-
-    tailBytes = m_BufferSize - playPos;
-    if (tailBytes > 0) {
-        QueueAudioData(m_Buffer + playPos, tailBytes);
-        m_TotalBytesPushed += tailBytes;
-    }
-    if (m_IsLooping && playPos > 0) {
-        QueueAudioData(m_Buffer, playPos);
-        m_TotalBytesPushed += playPos;
-    }
-    SDL_FlushAudioStream(m_Stream);
+    SDL_UnlockAudioStream(m_Stream);
 }
 
 void SdlSoundSource::ApplySettings()
@@ -683,7 +728,9 @@ void SdlSoundSource::ApplySettings()
     SDL_SetAudioStreamFrequencyRatio(m_Stream, pitch);
 
     // Base gain; 3D attenuation (if any) is applied in Apply3DSettings.
-    SDL_SetAudioStreamGain(m_Stream, m_Settings.m_Gain);
+    // Scripts may ask for more than full volume. DirectSound could only
+    // attenuate, whereas SDL would amplify.
+    SDL_SetAudioStreamGain(m_Stream, ClampFloat(m_Settings.m_Gain, 0.0f, 1.0f));
 
     if (m_Type == CK_WAVESOUND_BACKGROUND &&
         (m_Format.nChannels == 1 || m_Format.nChannels == 2)) {
@@ -892,7 +939,7 @@ void SdlSoundSource::Apply3DSettings(const CKListenerSettings &listener)
     SDL_SetAudioStreamFrequencyRatio(m_Stream, pitch);
 
     // Apply attenuation via per-stream gain (global gain handled at device)
-    SDL_SetAudioStreamGain(m_Stream, m_Settings.m_Gain * attenuation * coneGain);
+    SDL_SetAudioStreamGain(m_Stream, ClampFloat(m_Settings.m_Gain, 0.0f, 1.0f) * attenuation * coneGain);
 }
 
 //-----------------------------------------------------------------------------
@@ -1088,6 +1135,8 @@ void SdlSoundManager::InternalPause(void *source)
 void SdlSoundManager::InternalPlay(void *source, CKBOOL loop)
 {
     SdlSoundSource *sdlSource;
+    CKBOOL wasPlaying;
+    CKBOOL wasLooping;
     
     if (!ValidateSource(source)) return;
     
@@ -1107,30 +1156,23 @@ void SdlSoundManager::InternalPlay(void *source, CKBOOL loop)
     sdlSource->ApplySettings();
     sdlSource->Apply3DSettings(m_ListenerSettings);
     
-    // For non-streamed sounds, put entire buffer in stream
-    if (!sdlSource->m_IsStreamed && sdlSource->m_Buffer && sdlSource->m_BufferSize > 0) {
-        // Clear any existing data
-        SDL_ClearAudioStream(sdlSource->m_Stream);
-        sdlSource->ForgetQueuedMixMatrix();
-        sdlSource->m_TotalBytesPushed = 0;
-
-        const CKDWORD startPos = min((CKDWORD)max(0, sdlSource->m_PlayPos), sdlSource->m_BufferSize);
-        const CKDWORD tailBytes = sdlSource->m_BufferSize - startPos;
-
-        if (tailBytes > 0) {
-            sdlSource->QueueAudioData(sdlSource->m_Buffer + startPos, tailBytes);
-            sdlSource->m_TotalBytesPushed += tailBytes;
-        }
-        if (loop && startPos > 0) {
-            sdlSource->QueueAudioData(sdlSource->m_Buffer, startPos);
-            sdlSource->m_TotalBytesPushed += startPos;
-        }
-        SDL_FlushAudioStream(sdlSource->m_Stream);
-    }
-    
+    wasPlaying = sdlSource->m_IsPlaying;
+    wasLooping = sdlSource->m_IsLooping;
     sdlSource->m_IsPlaying = TRUE;
     sdlSource->m_IsPaused = FALSE;
     sdlSource->m_IsLooping = loop;
+
+    // Playing a sound that is already playing or paused continues it, as with
+    // DirectSound buffers; callers rewind explicitly to restart.
+    if (!sdlSource->m_IsStreamed) {
+        SDL_LockAudioStream(sdlSource->m_Stream);
+        if (!wasPlaying) {
+            sdlSource->QueueFromPosition(sdlSource->m_PlayPos);
+        } else if (wasLooping != loop || sdlSource->GetPendingSourceBytes() == 0) {
+            sdlSource->QueueFromPosition(sdlSource->GetSourcePosition());
+        }
+        SDL_UnlockAudioStream(sdlSource->m_Stream);
+    }
 }
 
 void SdlSoundManager::Play(CKWaveSound *ws, void *source, CKBOOL loop)
@@ -1181,50 +1223,16 @@ void SdlSoundManager::SetPlayPosition(void *source, int pos)
         return;
     }
 
-    if (!sdlSource->m_IsStreamed && sdlSource->m_Stream && sdlSource->m_IsPlaying) {
-        SDL_ClearAudioStream(sdlSource->m_Stream);
-        sdlSource->ForgetQueuedMixMatrix();
-        sdlSource->m_TotalBytesPushed = 0;
-
-        const CKDWORD startPos = min((CKDWORD)pos, sdlSource->m_BufferSize);
-        const CKDWORD tailBytes = sdlSource->m_BufferSize - startPos;
-        if (tailBytes > 0) {
-            sdlSource->QueueAudioData(sdlSource->m_Buffer + startPos, tailBytes);
-            sdlSource->m_TotalBytesPushed += tailBytes;
-        }
-        if (sdlSource->m_IsLooping && startPos > 0) {
-            sdlSource->QueueAudioData(sdlSource->m_Buffer, startPos);
-            sdlSource->m_TotalBytesPushed += startPos;
-        }
-        SDL_FlushAudioStream(sdlSource->m_Stream);
+    if (!sdlSource->m_IsStreamed && sdlSource->m_IsPlaying) {
+        sdlSource->QueueFromPosition((CKDWORD)pos);
     }
 }
 
 int SdlSoundManager::GetPlayPosition(void *source)
 {
-    SdlSoundSource *sdlSource;
-    Uint64 queued;
-    Uint64 consumed;
-    int queuedBytes;
-    
     if (!ValidateSource(source)) return 0;
-    
-    sdlSource = (SdlSoundSource*)source;
 
-    if (sdlSource->m_Stream) {
-        queuedBytes = sdlSource->GetPendingSourceBytes();
-        if (queuedBytes >= 0) {
-            queued = (Uint64)queuedBytes;
-            consumed = (sdlSource->m_TotalBytesPushed > queued) ? (sdlSource->m_TotalBytesPushed - queued) : 0;
-
-            if (sdlSource->m_BufferSize > 0) {
-                return (int)((sdlSource->m_PlayPos + consumed) % sdlSource->m_BufferSize);
-            }
-            return sdlSource->m_IsStreamed ? 0 : (int)consumed;
-        }
-    }
-
-    return (int)sdlSource->m_PlayPos;
+    return (int)((SdlSoundSource*)source)->GetSourcePosition();
 }
 
 CKBOOL SdlSoundManager::IsPlaying(void *source)
@@ -1254,13 +1262,14 @@ CKBOOL SdlSoundManager::IsPlaying(void *source)
             sdlSource->m_IsBound = FALSE;
         }
         sdlSource->m_IsPlaying = FALSE;
+        sdlSource->m_PlayPos = 0;
+        sdlSource->m_TotalBytesPushed = 0;
         sdlSource->ForgetQueuedMixMatrix();
         return FALSE;
     }
 
-    if (drained && sdlSource->m_IsLooping && !sdlSource->m_IsStreamed && sdlSource->m_Buffer && sdlSource->m_BufferSize > 0) {
-        // Simple loop support: queue from the current cursor again.
-        sdlSource->RefreshQueuedAudio();
+    if (sdlSource->m_IsLooping && !sdlSource->m_IsStreamed) {
+        sdlSource->QueueLoopAudio();
     }
 
     return TRUE;
