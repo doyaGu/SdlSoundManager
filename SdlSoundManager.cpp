@@ -1,5 +1,6 @@
 #include "SdlSoundManager.h"
 
+#include <limits.h>
 #include <math.h>
 #include <string.h>
 
@@ -456,7 +457,18 @@ CKBOOL SdlSoundSource::QueuedMixMatrixChanged() const
                             m_RightToLeftGain, m_RightToRightGain);
 }
 
-void SdlSoundSource::QueueAudioData(const void *data, CKDWORD bytes)
+// Account in source bytes, even when the mixer expands mono to stereo.
+static CKBOOL SubmitAudio(SdlSoundSource &source, const void *data, int size, CKDWORD sourceBytes)
+{
+    if (!SDL_PutAudioStreamData(source.m_Stream, data, size))
+        return FALSE;
+    if (!source.m_HasQueuedMixMatrix)
+        source.RememberQueuedMixMatrix();
+    source.m_TotalBytesPushed += sourceBytes;
+    return TRUE;
+}
+
+CKBOOL SdlSoundSource::QueueAudioData(const void *data, CKDWORD bytes)
 {
     CKBYTE *mixed;
     CKDWORD i;
@@ -473,25 +485,22 @@ void SdlSoundSource::QueueAudioData(const void *data, CKDWORD bytes)
     double leftWide;
     double rightWide;
 
-    if (!m_Stream || !data || bytes == 0) return;
+    if (!m_Stream || !data || !bytes || bytes > INT_MAX) return FALSE;
 
     if (m_Format.nBlockAlign == 0 ||
         (bytes % m_Format.nBlockAlign) != 0 ||
         (m_Format.nChannels != 1 && m_Format.nChannels != 2) ||
         (m_Format.wBitsPerSample != 8 && m_Format.wBitsPerSample != 16 && m_Format.wBitsPerSample != 32)) {
-        SDL_PutAudioStreamData(m_Stream, data, (int)bytes);
-        if (!m_HasQueuedMixMatrix) RememberQueuedMixMatrix();
-        return;
+        return SubmitAudio(*this, data, (int)bytes, bytes);
     }
 
     if (m_Format.nChannels == 2 &&
         m_LeftToLeftGain == 1.0f && m_LeftToRightGain == 0.0f &&
         m_RightToLeftGain == 0.0f && m_RightToRightGain == 1.0f) {
-        SDL_PutAudioStreamData(m_Stream, data, (int)bytes);
-        if (!m_HasQueuedMixMatrix) RememberQueuedMixMatrix();
-        return;
+        return SubmitAudio(*this, data, (int)bytes, bytes);
     }
 
+    if (m_Format.nChannels == 1 && bytes > INT_MAX / 2) return FALSE;
     mixedBytes = (m_Format.nChannels == 1) ? (bytes * 2) : bytes;
     if (mixedBytes > m_MixBufferSize) {
         if (m_MixBuffer) {
@@ -500,11 +509,7 @@ void SdlSoundSource::QueueAudioData(const void *data, CKDWORD bytes)
             m_MixBufferSize = 0;
         }
         m_MixBuffer = new CKBYTE[mixedBytes];
-        if (!m_MixBuffer) {
-            SDL_PutAudioStreamData(m_Stream, data, (int)bytes);
-            if (!m_HasQueuedMixMatrix) RememberQueuedMixMatrix();
-            return;
-        }
+        if (!m_MixBuffer) return FALSE;
         m_MixBufferSize = mixedBytes;
     }
     mixed = m_MixBuffer;
@@ -585,8 +590,7 @@ void SdlSoundSource::QueueAudioData(const void *data, CKDWORD bytes)
         }
     }
 
-    SDL_PutAudioStreamData(m_Stream, mixed, (int)mixedBytes);
-    if (!m_HasQueuedMixMatrix) RememberQueuedMixMatrix();
+    return SubmitAudio(*this, mixed, (int)mixedBytes, bytes);
 }
 
 int SdlSoundSource::GetPendingSourceBytes() const
@@ -634,9 +638,9 @@ void SdlSoundSource::QueueFromPosition(CKDWORD position)
     m_PlayPos = min(position, m_BufferSize);
 
     tailBytes = m_BufferSize - m_PlayPos;
-    if (tailBytes > 0) {
-        QueueAudioData(m_Buffer + m_PlayPos, tailBytes);
-        m_TotalBytesPushed += tailBytes;
+    if (tailBytes && !QueueAudioData(m_Buffer + m_PlayPos, tailBytes)) {
+        SDL_UnlockAudioStream(m_Stream);
+        return;
     }
 
     if (m_IsLooping) {
@@ -669,8 +673,7 @@ void SdlSoundSource::QueueLoopAudio()
 
     queuedBytes = (Uint64)pendingBytes;
     while (queuedBytes < wantedBytes) {
-        QueueAudioData(m_Buffer, m_BufferSize);
-        m_TotalBytesPushed += m_BufferSize;
+        if (!QueueAudioData(m_Buffer, m_BufferSize)) break;
         queuedBytes += m_BufferSize;
     }
 }
@@ -703,12 +706,10 @@ void SdlSoundSource::RefreshQueuedAudio()
         ForgetQueuedMixMatrix();
 
         tailBytes = min(queuedSourceBytes, m_BufferSize - startPos);
-        if (tailBytes > 0) {
-            QueueAudioData(m_Buffer + startPos, tailBytes);
-        }
-        if (queuedSourceBytes > tailBytes) {
+        // Replace the pending source bytes without counting them twice.
+        m_TotalBytesPushed -= min(m_TotalBytesPushed, (Uint64)queuedSourceBytes);
+        if (QueueAudioData(m_Buffer + startPos, tailBytes) && queuedSourceBytes > tailBytes)
             QueueAudioData(m_Buffer, queuedSourceBytes - tailBytes);
-        }
         SDL_FlushAudioStream(m_Stream);
     }
 
@@ -1410,28 +1411,18 @@ CKERROR SdlSoundManager::Unlock(void *source, void *pvAudioPtr1, CKDWORD dwNumBy
                                 void *pvAudioPtr2, CKDWORD dwAudioBytes2)
 {
     SdlSoundSource *sdlSource;
-    CKDWORD totalBytes;
-    
     if (!ValidateSource(source)) return CKERR_INVALIDPARAMETER;
-    
-    sdlSource = (SdlSoundSource*)source;
-    totalBytes = dwNumBytes1 + dwAudioBytes2;
-    
-    // Update write position
-    sdlSource->m_WritePos = (sdlSource->m_WritePos + totalBytes) % sdlSource->m_BufferSize;
-    
-    // For streamed sounds, feed data to SDL audio stream
-    if (sdlSource->m_IsStreamed && sdlSource->m_Stream) {
-        if (pvAudioPtr1 && dwNumBytes1 > 0) {
-            sdlSource->QueueAudioData(pvAudioPtr1, dwNumBytes1);
-            sdlSource->m_TotalBytesPushed += dwNumBytes1;
-        }
-        if (pvAudioPtr2 && dwAudioBytes2 > 0) {
-            sdlSource->QueueAudioData(pvAudioPtr2, dwAudioBytes2);
-            sdlSource->m_TotalBytesPushed += dwAudioBytes2;
-        }
+
+    sdlSource = (SdlSoundSource *)source;
+    if (!sdlSource->m_BufferSize) return CKERR_INVALIDPARAMETER;
+    const void *parts[] = {pvAudioPtr1, pvAudioPtr2};
+    const CKDWORD sizes[] = {dwNumBytes1, dwAudioBytes2};
+    for (int i = 0; i < 2; ++i) {
+        if (!sizes[i]) continue;
+        if (sdlSource->m_IsStreamed && !sdlSource->QueueAudioData(parts[i], sizes[i]))
+            return CKERR_INVALIDPARAMETER;
+        sdlSource->m_WritePos = (sdlSource->m_WritePos + sizes[i]) % sdlSource->m_BufferSize;
     }
-    
     return CK_OK;
 }
 

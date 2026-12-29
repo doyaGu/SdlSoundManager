@@ -252,7 +252,7 @@ struct SdlSoundSource
     // Update track settings from current state
     void ApplySettings();
     void Apply3DSettings(const CKListenerSettings &listener);
-    void QueueAudioData(const void *data, CKDWORD bytes);
+    CKBOOL QueueAudioData(const void *data, CKDWORD bytes);
     void RefreshQueuedAudio();
     int GetPendingSourceBytes() const;
     CKDWORD GetSourcePosition() const;

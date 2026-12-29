@@ -31,6 +31,7 @@ set(CMAKE_CXX_EXTENSIONS NO)
 
 option(SDLSOUND_BUILD_STATIC "Build static library" OFF)
 option(SDLSOUND_BUILD_SHARED "Build shared library" ON)
+option(SDLSOUND_BUILD_TESTS "Build audio queue tests" ${NEMO_BUILD_TESTS})
 option(SDLSOUND_INSTALL "Generate install target" ${SDLSOUND_IS_TOP_LEVEL})
 
 include(GNUInstallDirs)
@@ -129,6 +130,20 @@ if (SDLSOUND_BUILD_STATIC)
     set_target_properties(SdlSoundManagerStatic PROPERTIES
             ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
     )
+endif ()
+
+if (SDLSOUND_BUILD_TESTS)
+    enable_testing()
+    add_executable(SdlAudioQueueTest tests/AudioQueueTest.cpp)
+    sdlsound_configure_target(SdlAudioQueueTest)
+    if (TARGET SdlSoundManagerStatic)
+        target_link_libraries(SdlAudioQueueTest PRIVATE SdlSoundManagerStatic)
+    else ()
+        target_sources(SdlAudioQueueTest PRIVATE SdlSoundManager.cpp)
+    endif ()
+    set_target_properties(SdlAudioQueueTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME SdlAudioQueueTest COMMAND SdlAudioQueueTest)
+    set_tests_properties(SdlAudioQueueTest PROPERTIES TIMEOUT 15)
 endif ()
 
 if (SDLSOUND_INSTALL)
