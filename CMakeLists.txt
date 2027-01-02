@@ -24,7 +24,7 @@ if (SDLSOUND_IS_TOP_LEVEL AND CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
 endif ()
 
 if (NOT CMAKE_CXX_STANDARD)
-    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD 11)
 endif ()
 set(CMAKE_CXX_STANDARD_REQUIRED YES)
 set(CMAKE_CXX_EXTENSIONS NO)
@@ -98,7 +98,8 @@ set(SDLSOUND_SOURCES
 )
 
 function(sdlsound_configure_target TARGET_NAME)
-    target_compile_features(${TARGET_NAME} PRIVATE cxx_std_17)
+    target_compile_features(${TARGET_NAME} PRIVATE cxx_std_11)
+    set_target_properties(${TARGET_NAME} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
     target_include_directories(${TARGET_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     set(_ck2_dep CK2)
     set(_vxmath_dep VxMath)
